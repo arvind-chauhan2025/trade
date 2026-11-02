@@ -13,6 +13,7 @@ import com.example.demo.service.PremiumReferenceService;
 import com.example.demo.service.ScripMasterService;
 import com.example.demo.service.FixedItmSelectionService;
 import com.example.demo.service.GreeksCacheService;
+import com.example.demo.service.OiCacheService;
 import com.example.demo.service.TickPersistenceService;
 import com.example.demo.service.TrackedSelectionPersistenceService;
 import java.time.Duration;
@@ -72,6 +73,7 @@ public class TradingApplication implements ApplicationRunner {
     private final AngelOneProperties properties;
     private final FixedItmSelectionService fixedItmSelectionService;
     private final GreeksCacheService greeksCacheService;
+    private final OiCacheService oiCacheService;
     private final PremiumReferenceService premiumReferenceService;
     private final PaperTradingService paperTradingService;
     private final TrackedSelectionPersistenceService trackedSelectionPersistenceService;
@@ -85,6 +87,8 @@ public class TradingApplication implements ApplicationRunner {
     /** Contracts for the currently tracked expiry only, cached at pipeline start so each 30-minute
      * re-selection doesn't need to re-download/re-filter the full Scrip Master. */
     private volatile List<OptionContract> trackedExpiryContracts = List.of();
+    /** OI chain selected around the first spot of the trading day; unlike ATM/ITM, this never rolls intraday. */
+    private volatile List<OptionContract> trackedOiChainContracts = List.of();
     /** When the ATM/ITM strikes were last (re-)selected; drives the 30-minute rolling window. */
     private volatile Instant lastAtmItmSelectionAt;
 
@@ -96,6 +100,7 @@ public class TradingApplication implements ApplicationRunner {
                                AngelOneProperties properties,
                                FixedItmSelectionService fixedItmSelectionService,
                                GreeksCacheService greeksCacheService,
+                               OiCacheService oiCacheService,
                                PremiumReferenceService premiumReferenceService,
                                PaperTradingService paperTradingService,
                                TrackedSelectionPersistenceService trackedSelectionPersistenceService) {
@@ -107,6 +112,7 @@ public class TradingApplication implements ApplicationRunner {
         this.properties = properties;
         this.fixedItmSelectionService = fixedItmSelectionService;
         this.greeksCacheService = greeksCacheService;
+        this.oiCacheService = oiCacheService;
         this.premiumReferenceService = premiumReferenceService;
         this.paperTradingService = paperTradingService;
         this.trackedSelectionPersistenceService = trackedSelectionPersistenceService;
@@ -147,6 +153,9 @@ public class TradingApplication implements ApplicationRunner {
             List<OptionContract> expiryContracts = allContracts.stream()
                     .filter(c -> c.expiry().equals(fixed.expiry())).toList();
             log.info("Selected NIFTY expiry: {}", fixed.expiry());
+            List<OptionContract> oiChainContracts = oiCacheService.getOrInitializeChain(
+                    LocalDate.now(IST), expiryContracts, spot);
+            trackedOiChainContracts = oiChainContracts;
 
             OptionContract atmCe;
             OptionContract atmPe;
@@ -198,6 +207,8 @@ public class TradingApplication implements ApplicationRunner {
             OptionContract niftyFut = scripMasterService.getNearestNiftyFuture();
             log.info("NIFTY FUT selected: symbol={} token={} expiry={}",
                     niftyFut.symbol(), niftyFut.token(), niftyFut.expiry());
+            log.info("Fixed daily OI chain contains {} contracts; strike range is centered on startup spot {}",
+                    oiChainContracts.size(), spot);
 
             String jwtToken = angelOneAuthService.getJwtToken();
             String feedToken = angelOneAuthService.getFeedToken();
@@ -215,6 +226,11 @@ public class TradingApplication implements ApplicationRunner {
                 greeksCacheService.refresh(trackedExpiry, trackedContracts, currentTickTime());
             } catch (Exception ex) {
                 log.warn("Failed to fetch Option Greeks; Delta will be unavailable for this session", ex);
+            }
+            try {
+                oiCacheService.refresh(trackedContracts, trackedOiChainContracts, currentTickTime());
+            } catch (Exception ex) {
+                log.warn("Failed to fetch Open Interest; OI will be unavailable for this session", ex);
             }
 
             angelOneMarketDataService.start(jwtToken, feedToken, atmCe, atmPe, fixedItmCe, fixedItmPe, niftyFut);
@@ -279,6 +295,23 @@ public class TradingApplication implements ApplicationRunner {
             greeksCacheService.refresh(expiry, contracts, currentTickTime());
         } catch (Exception ex) {
             log.warn("Failed to refresh Option Greeks", ex);
+        }
+    }
+
+    /** Refreshes the cached Open Interest (OI) every 30 seconds while the pipeline is active. */
+    @Scheduled(fixedRate = 30_000)
+    public void refreshOi() {
+        if (!pipelineActive.get()) {
+            return;
+        }
+        Map<String, OptionContract> contracts = trackedContracts;
+        if (contracts.isEmpty()) {
+            return;
+        }
+        try {
+            oiCacheService.refresh(contracts, trackedOiChainContracts, currentTickTime());
+        } catch (Exception ex) {
+            log.warn("Failed to refresh Open Interest", ex);
         }
     }
 
@@ -354,6 +387,11 @@ public class TradingApplication implements ApplicationRunner {
                 } catch (Exception ex) {
                     log.warn("Failed to refresh Option Greeks after rolling ATM/ITM re-selection", ex);
                 }
+                try {
+                    oiCacheService.refresh(trackedContracts, trackedOiChainContracts, currentTickTime());
+                } catch (Exception ex) {
+                    log.warn("Failed to refresh Open Interest after rolling ATM/ITM re-selection", ex);
+                }
                 premiumReferenceService.setExpectedStrikes(newAtmCe, newAtmPe, newItm.ce(), newItm.pe());
                 premiumReferenceService.resetRollingReference();
                 // Persist this new selection as today's current pin, so a same-day restart before the
@@ -412,4 +450,3 @@ public class TradingApplication implements ApplicationRunner {
         }
     }
 }
-
