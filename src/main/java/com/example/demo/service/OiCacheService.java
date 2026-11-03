@@ -4,6 +4,7 @@ import com.example.demo.dto.OiHistoryEntry;
 import com.example.demo.dto.OiChainChange;
 import com.example.demo.dto.OptionContract;
 import com.example.demo.dto.OptionOi;
+import com.example.demo.dto.TrackedOiHistory;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import javax.sql.DataSource;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -224,6 +226,9 @@ public class OiCacheService {
         CE, PE
     }
 
+    private record SelectedLeg(String label, double strike, String optionType) {
+    }
+
     /**
      * Builds the latest per-strike CE/PE OI snapshot for {@code date}, including changes versus the
      * latest readings at or before 30 seconds, 5 minutes, 10 minutes, 30 minutes, and 1 hour ago, plus
@@ -285,6 +290,56 @@ public class OiCacheService {
                         entry.getValue().get(OptionSide.PE)))
                 .toList();
         return new OiChainChange(date, asOf, strikes);
+    }
+
+    /**
+     * Returns the stored intraday OI series for the four option legs from the date's day reference.
+     * The strike/type pairing is taken from premium_reference and only CHAIN rows from option_oi are
+     * returned, ordered by the exchange tick time.
+     */
+    public TrackedOiHistory getTrackedOiHistory(LocalDate date) {
+        List<SelectedLeg> legs = jdbcTemplate.query("""
+                        SELECT atm_ce_strike, atm_pe_strike, fixed_itm_ce_strike, fixed_itm_pe_strike
+                        FROM premium_reference
+                        WHERE ref_type = 'day' AND tick_date = ?
+                        ORDER BY captured_at
+                        LIMIT 1
+                        """,
+                (rs, rowNum) -> {
+                    List<SelectedLeg> selected = new ArrayList<>();
+                    addLeg(selected, rs, "ATM CE", "atm_ce_strike", "CE");
+                    addLeg(selected, rs, "ATM PE", "atm_pe_strike", "PE");
+                    addLeg(selected, rs, "FIXED ITM CE", "fixed_itm_ce_strike", "CE");
+                    addLeg(selected, rs, "FIXED ITM PE", "fixed_itm_pe_strike", "PE");
+                    return selected;
+                },
+                date).stream().findFirst().orElse(List.of());
+
+        List<TrackedOiHistory.ContractSeries> series = new ArrayList<>(legs.size());
+        for (SelectedLeg leg : legs) {
+            List<TrackedOiHistory.Point> points = jdbcTemplate.query("""
+                            SELECT tick_time, oi, ltp
+                            FROM option_oi
+                            WHERE label = ? AND tick_date = ? AND strike = ? AND option_type = ?
+                            ORDER BY tick_time, captured_at
+                            """,
+                    (rs, rowNum) -> new TrackedOiHistory.Point(
+                            LocalDateTime.of(date, LocalTime.parse(rs.getString("tick_time"))),
+                            rs.getDouble("oi"),
+                            rs.getDouble("ltp")),
+                    CHAIN_LABEL, date, leg.strike(), leg.optionType());
+            series.add(new TrackedOiHistory.ContractSeries(
+                    leg.label(), leg.strike(), leg.optionType(), points));
+        }
+        return new TrackedOiHistory(date, List.copyOf(series));
+    }
+
+    private static void addLeg(List<SelectedLeg> legs, java.sql.ResultSet rs, String label,
+                               String strikeColumn, String optionType) throws java.sql.SQLException {
+        double strike = rs.getDouble(strikeColumn);
+        if (!rs.wasNull()) {
+            legs.add(new SelectedLeg(label, strike, optionType));
+        }
     }
 
     private static ChainOiSample latestAtOrBefore(List<ChainOiSample> samples, LocalDateTime target) {

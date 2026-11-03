@@ -3,6 +3,7 @@ package com.example.demo.controller;
 import com.example.demo.dto.OiHistoryEntry;
 import com.example.demo.dto.OiChainChange;
 import com.example.demo.dto.OptionOi;
+import com.example.demo.dto.TrackedOiHistory;
 import com.example.demo.service.OiCacheService;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -76,5 +77,13 @@ public class OiController {
             @RequestParam(name = "date", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         return oiCacheService.getChainChanges(date != null ? date : LocalDate.now(IST));
+    }
+
+    /** Returns the intraday OI series for the four strikes saved in the requested day's day reference. */
+    @GetMapping("/api/oi/tracked/history")
+    public TrackedOiHistory getTrackedOiHistory(
+            @RequestParam(name = "date", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return oiCacheService.getTrackedOiHistory(date != null ? date : LocalDate.now(IST));
     }
 }
