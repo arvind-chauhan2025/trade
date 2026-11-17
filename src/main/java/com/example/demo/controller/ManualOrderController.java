@@ -30,7 +30,8 @@ public class ManualOrderController {
     /** Places (buys) a new manual order. Rejects with 400 if an order is already open. */
     @PostMapping("/api/manual-orders/place")
     public ManualOrderSummary place(@RequestBody PlaceOrderRequest request) {
-        return manualOrderService.placeOrder(request.moneyness(), request.optionType(), request.lots());
+        return manualOrderService.placeOrder(request.moneyness(), request.optionType(), request.lots(),
+                request.entryReason() != null ? request.entryReason().name() : null, request.comment());
     }
 
     /** Exits (sells) the currently open order; {@code orderId} must match it. */

@@ -52,6 +52,8 @@ public class ManualOrderPersistenceService {
                     entry_premium DOUBLE PRECISION NOT NULL,
                     entry_value DOUBLE PRECISION NOT NULL,
                     entry_spot DOUBLE PRECISION,
+                    entry_reason VARCHAR(32),
+                    comment TEXT,
                     exit_time VARCHAR(18),
                     exit_premium DOUBLE PRECISION,
                     exit_value DOUBLE PRECISION,
@@ -61,6 +63,8 @@ public class ManualOrderPersistenceService {
                 )
                 """);
         jdbcTemplate.execute("ALTER TABLE manual_order ADD COLUMN IF NOT EXISTS entry_spot DOUBLE PRECISION");
+        jdbcTemplate.execute("ALTER TABLE manual_order ADD COLUMN IF NOT EXISTS entry_reason VARCHAR(32)");
+        jdbcTemplate.execute("ALTER TABLE manual_order ADD COLUMN IF NOT EXISTS comment TEXT");
         jdbcTemplate.execute("ALTER TABLE manual_order ADD COLUMN IF NOT EXISTS exit_spot DOUBLE PRECISION");
     }
 
@@ -68,17 +72,17 @@ public class ManualOrderPersistenceService {
      * NIFTY index price at the moment of entry, saved purely for reference alongside the option premium. */
     public long insertOpen(String label, String moneyness, String optionType, int lots, int lotSize,
                             double strike, LocalTime entryTime, double entryPremium, double entryValue,
-                            Double entrySpot) {
+                            Double entrySpot, String entryReason, String comment) {
         int quantity = lots * lotSize;
         Long id = jdbcTemplate.queryForObject("""
                 INSERT INTO manual_order (
                     trade_date, label, moneyness, option_type, lots, lot_size, quantity, strike, status,
-                    entry_time, entry_premium, entry_value, entry_spot
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?)
+                    entry_time, entry_premium, entry_value, entry_spot, entry_reason, comment
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)
                 RETURNING id
                 """, Long.class,
                 LocalDate.now(), label, moneyness, optionType, lots, lotSize, quantity, strike,
-                entryTime.toString(), entryPremium, entryValue, entrySpot);
+                entryTime.toString(), entryPremium, entryValue, entrySpot, entryReason, comment);
         log.info("Manual order OPENED id={} label={} lots={} quantity={} strike={} entryPremium={} entryValue={} entrySpot={}",
                 id, label, lots, quantity, strike, entryPremium, entryValue, entrySpot);
         return id;
@@ -124,6 +128,7 @@ public class ManualOrderPersistenceService {
             long id, LocalDate tradeDate, String label, String moneyness, String optionType,
             int lots, int lotSize, int quantity, double strike, String status,
             LocalTime entryTime, double entryPremium, double entryValue, Double entrySpot,
+            String entryReason, String comment,
             LocalTime exitTime, Double exitPremium, Double exitValue, Double exitSpot, Double pnl,
             LocalDateTime createdAt) {
     }
@@ -137,6 +142,7 @@ public class ManualOrderPersistenceService {
                 rs.getInt("lots"), rs.getInt("lot_size"), rs.getInt("quantity"), rs.getDouble("strike"),
                 rs.getString("status"), LocalTime.parse(rs.getString("entry_time")),
                 rs.getDouble("entry_premium"), rs.getDouble("entry_value"), nullableDouble(rs, "entry_spot"),
+                rs.getString("entry_reason"), rs.getString("comment"),
                 exitTime != null ? LocalTime.parse(exitTime) : null,
                 nullableDouble(rs, "exit_premium"), nullableDouble(rs, "exit_value"), nullableDouble(rs, "exit_spot"),
                 nullableDouble(rs, "pnl"),

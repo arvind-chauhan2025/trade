@@ -43,7 +43,8 @@ public class ManualOrderService {
      * an order is already open, {@code moneyness}/{@code optionType} don't resolve to a known label,
      * {@code lots} isn't positive, no Greeks/strike has been cached yet for that label, or no live
      * premium is currently available for that exact strike. */
-    public ManualOrderSummary placeOrder(String moneyness, String optionType, Integer lots) {
+    public ManualOrderSummary placeOrder(String moneyness, String optionType, Integer lots,
+                                         String entryReason, String comment) {
         if (lots == null || lots < 1) {
             throw badRequest("lots must be at least 1");
         }
@@ -72,7 +73,8 @@ public class ManualOrderService {
 
         double entryValue = premium * LOT_SIZE * lots;
         long id = persistenceService.insertOpen(label, moneyness.toUpperCase(), optionTypeCode(optionType), lots,
-                LOT_SIZE, greek.strike(), snapshot.tickTime(), premium, entryValue, snapshot.nifty());
+                LOT_SIZE, greek.strike(), snapshot.tickTime(), premium, entryValue, snapshot.nifty(),
+                entryReason, comment);
         log.info("Manual order placed: id={} label={} lots={} strike={} premium={} spot={}", id, label, lots,
                 greek.strike(), premium, snapshot.nifty());
         return persistenceService.getById(id).orElseThrow();
