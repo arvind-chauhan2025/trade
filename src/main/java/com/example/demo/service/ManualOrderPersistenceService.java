@@ -88,6 +88,18 @@ public class ManualOrderPersistenceService {
         return id;
     }
 
+    /** Adds lots to an open order and updates its entry premium to the quantity-weighted average. */
+    public boolean addLotsToOpen(long id, int lots, int quantity, double value) {
+        int updated = jdbcTemplate.update("""
+                UPDATE manual_order
+                SET lots = lots + ?, quantity = quantity + ?,
+                    entry_premium = (entry_value + ?) / (quantity + ?),
+                    entry_value = entry_value + ?
+                WHERE id = ? AND status = 'OPEN'
+                """, lots, quantity, value, quantity, value, id);
+        return updated == 1;
+    }
+
     /** Closes a manual order with the exit premium/value, the live NIFTY index price at exit
      * ({@code exitSpot}), and computed P&amp;L (rounded to 2 decimal places). */
     public void closeOrder(long id, LocalTime exitTime, double exitPremium, double exitValue, Double exitSpot, double pnl) {

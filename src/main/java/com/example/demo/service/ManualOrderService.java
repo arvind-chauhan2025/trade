@@ -80,6 +80,51 @@ public class ManualOrderService {
         return persistenceService.getById(id).orElseThrow();
     }
 
+    /** Adds {@code lots} to the specified open order at the current premium for its exact contract. */
+    public ManualOrderSummary addLots(long orderId, Integer lots) {
+        if (lots == null || lots < 1) {
+            throw badRequest("lots must be at least 1");
+        }
+
+        ManualOrderSummary open = persistenceService.getOpenOrder()
+                .orElseThrow(() -> badRequest("No open order to add lots to"));
+        if (open.id() != orderId) {
+            throw badRequest("Order " + orderId + " is not the currently open order (open order is id="
+                    + open.id() + ")");
+        }
+
+        int addedQuantity;
+        try {
+            addedQuantity = Math.multiplyExact(lots, open.lotSize());
+            Math.addExact(open.lots(), lots);
+            Math.addExact(open.quantity(), addedQuantity);
+        } catch (ArithmeticException ex) {
+            throw badRequest("lots exceeds the maximum quantity that can be added");
+        }
+
+        TickSnapshot snapshot = TickPersistenceService.getLatestCompleteSnapshot();
+        if (snapshot == null) {
+            throw badRequest("No live tick snapshot available yet");
+        }
+        Double snapshotStrike = strikeOf(open.label(), snapshot);
+        Double premium = premiumOf(open.label(), snapshot);
+        if (snapshotStrike == null || Double.compare(snapshotStrike, open.strike()) != 0) {
+            throw badRequest("Live strike for " + open.label() + " no longer matches the open order strike "
+                    + open.strike());
+        }
+        if (premium == null) {
+            throw badRequest("Live premium not currently available for " + open.label());
+        }
+
+        double addedValue = premium * addedQuantity;
+        if (!persistenceService.addLotsToOpen(orderId, lots, addedQuantity, addedValue)) {
+            throw badRequest("Order " + orderId + " is no longer open");
+        }
+        log.info("Lots added to manual order: id={} addedLots={} addedQuantity={} premium={} addedValue={}",
+                orderId, lots, addedQuantity, premium, addedValue);
+        return persistenceService.getById(orderId).orElseThrow();
+    }
+
     /** Sells (exits) the currently open order, identified by {@code orderId}, at the live premium for its
      * label, and records P&amp;L = {@code (exitPremium - entryPremium) * quantity}. Rejects (400) if no
      * order is open, {@code orderId} doesn't match the open order, or no live premium is currently

@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.dto.AddLotsRequest;
 import com.example.demo.dto.PlaceOrderRequest;
 import com.example.demo.service.ManualOrderPersistenceService.ManualOrderSummary;
 import com.example.demo.service.ManualOrderService;
@@ -32,6 +33,12 @@ public class ManualOrderController {
     public ManualOrderSummary place(@RequestBody PlaceOrderRequest request) {
         return manualOrderService.placeOrder(request.moneyness(), request.optionType(), request.lots(),
                 request.entryReason() != null ? request.entryReason().name() : null, request.comment());
+    }
+
+    /** Adds lots to the specified open order at the current live premium. */
+    @PostMapping("/api/manual-orders/{orderId}/add-lots")
+    public ManualOrderSummary addLots(@PathVariable long orderId, @RequestBody AddLotsRequest request) {
+        return manualOrderService.addLots(orderId, request.lots());
     }
 
     /** Exits (sells) the currently open order; {@code orderId} must match it. */
