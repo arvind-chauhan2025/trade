@@ -57,6 +57,8 @@ public class ScripMasterService {
 
     private volatile List<OptionContract> cachedNiftyOptions;
     private volatile long cachedAtMillis;
+    private volatile List<OptionContract> cachedBankNiftyOptions;
+    private volatile long cachedBankNiftyAtMillis;
     private static final long CACHE_TTL_MILLIS = 60L * 60 * 1000; // refresh at most hourly
 
     private volatile List<OptionContract> cachedNiftyFutures;
@@ -116,9 +118,29 @@ public class ScripMasterService {
             if (cachedNiftyOptions != null && (System.currentTimeMillis() - cachedAtMillis) < CACHE_TTL_MILLIS) {
                 return cachedNiftyOptions;
             }
-            cachedNiftyOptions = downloadAndParse();
+            cachedNiftyOptions = downloadAndParseOptions("NIFTY");
             cachedAtMillis = System.currentTimeMillis();
             return cachedNiftyOptions;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns all BANKNIFTY OPTIDX contracts from the Scrip Master. */
+    public List<OptionContract> getBankNiftyOptions() {
+        if (cachedBankNiftyOptions != null
+                && (System.currentTimeMillis() - cachedBankNiftyAtMillis) < CACHE_TTL_MILLIS) {
+            return cachedBankNiftyOptions;
+        }
+        lock.lock();
+        try {
+            if (cachedBankNiftyOptions != null
+                    && (System.currentTimeMillis() - cachedBankNiftyAtMillis) < CACHE_TTL_MILLIS) {
+                return cachedBankNiftyOptions;
+            }
+            cachedBankNiftyOptions = downloadAndParseOptions("BANKNIFTY");
+            cachedBankNiftyAtMillis = System.currentTimeMillis();
+            return cachedBankNiftyOptions;
         } finally {
             lock.unlock();
         }
@@ -142,7 +164,7 @@ public class ScripMasterService {
         }
     }
 
-    private List<OptionContract> downloadAndParse() {
+    private List<OptionContract> downloadAndParseOptions(String underlying) {
         String body = readFromCacheOrDownload();
 
         JsonNode root;
@@ -162,7 +184,8 @@ public class ScripMasterService {
             String instrumentType = node.path("instrumenttype").asText("");
             String name = node.path("name").asText("");
 
-            if (!"NFO".equalsIgnoreCase(exchSeg) || !"OPTIDX".equalsIgnoreCase(instrumentType) || !"NIFTY".equalsIgnoreCase(name)) {
+            if (!"NFO".equalsIgnoreCase(exchSeg) || !"OPTIDX".equalsIgnoreCase(instrumentType)
+                    || !underlying.equalsIgnoreCase(name)) {
                 continue;
             }
 
@@ -213,10 +236,10 @@ public class ScripMasterService {
         }
 
         if (options.isEmpty()) {
-            throw new IllegalStateException("No NIFTY OPTIDX contracts found in Scrip Master");
+            throw new IllegalStateException("No " + underlying + " OPTIDX contracts found in Scrip Master");
         }
 
-        log.info("Parsed {} NIFTY OPTIDX contracts from Scrip Master", options.size());
+        log.info("Parsed {} {} OPTIDX contracts from Scrip Master", options.size(), underlying);
         return options;
     }
 
@@ -411,7 +434,5 @@ public class ScripMasterService {
         throw new IllegalStateException("Failed to download Angel One Scrip Master: " + lastFailure.getMessage(), lastFailure);
     }
 }
-
-
 
 

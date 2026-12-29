@@ -42,8 +42,13 @@ public class AngelOneOptionGreeksService {
 
     /** Fetches Greeks for every NIFTY option contract at the given expiry. */
     public List<OptionGreek> getGreeks(LocalDate expiry) {
+        return getGreeks("NIFTY", expiry);
+    }
+
+    /** Fetches Greeks for every index option contract at the given expiry. */
+    public List<OptionGreek> getGreeks(String underlying, LocalDate expiry) {
         String expiryText = expiry.format(EXPIRY_FORMAT).toUpperCase(Locale.ENGLISH);
-        Map<String, String> body = Map.of("name", "NIFTY", "expirydate", expiryText);
+        Map<String, String> body = Map.of("name", underlying, "expirydate", expiryText);
 
         String rawBody;
         try {
@@ -100,8 +105,7 @@ public class AngelOneOptionGreeksService {
             throw new IllegalStateException("Angel One Option Greeks returned no contracts for expiry " + expiryText);
         }
 
-        log.info("Fetched {} option Greeks entries for NIFTY expiry {}", greeks.size(), expiryText);
+        log.info("Fetched {} option Greeks entries for {} expiry {}", greeks.size(), underlying, expiryText);
         return greeks;
     }
 }
-

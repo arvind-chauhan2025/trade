@@ -56,11 +56,159 @@ followed by price and exchange time. Offline selection tests are available with:
 .\gradlew.bat test --tests "com.example.demo.service.FixedItmSelectionServiceTest"
 ```
 
+## Separate Bank Nifty fixed-ITM divergence
+
+Bank Nifty is an independent pipeline that runs alongside Nifty. Its market
+data, contract selection, Greeks cache, day reference, cumulative interval
+state, database tables, and WebSocket endpoint are separate. It does not add
+Bank Nifty fields to Nifty's `TickSnapshot`, `enriched_snapshot`, or
+`/ws/tick-snapshot`.
+
+### Startup and fixed-ITM selection
+
+`BankNiftyTradingApplication` starts the pipeline at 9:15 AM IST on weekdays.
+For testing, setting the existing `trading.run-on-startup=true` starts both
+pipelines at application startup (provided Bank Nifty is enabled).
+
+At startup the Bank Nifty pipeline:
+
+1. Requests Bank Nifty's live spot quote from Angel One.
+2. Gets BANKNIFTY index-option contracts from the Scrip Master.
+3. Restores today's CE/PE tokens and strikes from `banknifty_fixed_itm_selection`
+   if those contracts still exist and their expiry is still current. Otherwise,
+   it calculates a new pair and stores it.
+4. Fetches Greeks for the selected contracts and starts its own Angel One
+   SmartStream WebSocket connection, subscribing to Bank Nifty spot plus only
+   the selected fixed-ITM CE and PE.
+
+The ITM anchor is `round(spot / banknifty.strike-step) *
+banknifty.strike-step`. The CE is `itm-depth` steps below the anchor and the PE
+is the same number of steps above it. For example, with step 100, depth 2, and
+an anchor of 50,100, the selected strikes are CE 49,900 and PE 50,300. Exact
+strikes must be present in the Scrip Master. The selected pair remains pinned
+for the day; unlike Nifty's rolling ATM/ITM selection, Bank Nifty does not
+reselect on a timer. The selection is persisted so a same-day app restart can
+reuse it rather than selecting new strikes from the moved spot.
+
+The main settings are independent of Nifty:
+
+| Property | Default | Purpose |
+|---|---:|---|
+| `banknifty.enabled` (`BANKNIFTY_ENABLED`) | `true` | Enable or disable the Bank Nifty pipeline without stopping Nifty. |
+| `banknifty.token` (`BANKNIFTY_TOKEN`) | `26009` | Bank Nifty spot token for SmartStream. |
+| `banknifty.quote-token` (`BANKNIFTY_QUOTE_TOKEN`) | `99926009` | Bank Nifty spot token for Angel One's NSE quote request. |
+| `banknifty.strike-step` (`BANKNIFTY_STRIKE_STEP`) | `100` | Strike interval used to calculate the rounded anchor. |
+| `banknifty.itm-depth` (`BANKNIFTY_ITM_DEPTH`) | `2` | Number of strike intervals away from the anchor for each ITM leg. |
+
+Equivalent properties-file configuration:
+
+```properties
+banknifty.enabled=true
+banknifty.token=26009
+banknifty.quote-token=99926009
+banknifty.strike-step=100
+banknifty.itm-depth=2
+```
+
+### Divergence calculations
+
+The broadcast worker runs every five seconds while the Bank Nifty stream is
+active. It reads the latest complete Bank Nifty aggregate in memory: a spot
+price and both fixed-ITM leg prices/strikes. It does not store individual
+SmartStream ticks in these divergence tables. On app startup the aggregate
+starts empty and is populated again from live ticks; the historical
+`banknifty_divergence_snapshot` rows are not used as a substitute for a fresh
+live aggregate.
+
+The first complete aggregate with an exchange tick time at or after 9:15 AM
+becomes that day's fixed reference. For each leg the reference records its
+premium, strike, spot, reference time, and the Greeks available for that
+strike. There is no 30-minute reference for Bank Nifty.
+
+For each fixed-ITM leg, the reference-based values use the same
+Delta/Gamma/Theta Taylor estimate as Nifty:
+
+```text
+spotChange   = current Bank Nifty spot - reference Bank Nifty spot
+elapsedDays  = time since reference / 86,400,000 milliseconds
+expected     = reference premium
+               + (reference delta * spotChange)
+               + (0.5 * reference gamma * spotChange^2)
+               + (reference theta * elapsedDays)
+divergence   = current premium - expected
+```
+
+Expected premium and divergence are `null` until that day's reference and all
+required reference Greeks are available, or if the live leg's strike does not
+match the reference strike. The fixed reference does not move during the day.
+
+The separate interval-cumulative value is calculated per fixed-ITM leg from
+the previous saved premium/spot/time and the currently cached Greeks:
+
+```text
+interval residual = (current premium - previous premium)
+                    - expected premium change for that interval
+cumulative divergence = previous cumulative divergence + interval residual
+```
+
+The expected interval premium change uses live delta, gamma, and theta with the
+same Taylor terms shown above, but applied to the interval's spot change and
+elapsed time. The interval baseline and cumulative value are saved per leg.
+When the selected strike changes, that leg's baseline is resynchronized to the
+new strike and its cumulative total is retained; an interval is skipped rather
+than calculated if the matching live Greek is unavailable. Repeated polling of
+an unchanged exchange snapshot does not add the same interval residual again.
+
+### Persistence, restart, and broadcast
+
+Bank Nifty creates and uses only these dedicated tables:
+
+| Table | What it stores |
+|---|---|
+| `banknifty_fixed_itm_selection` | The day's selected expiry, CE/PE tokens and strikes, and selection time. |
+| `banknifty_option_greeks` | BANKNIFTY CE/PE Greeks refresh history. |
+| `banknifty_divergence_reference` | The day's fixed reference spot, time, leg premiums/strikes, and reference Greeks. |
+| `banknifty_interval_divergence_state` | The latest interval baseline and cumulative divergence for each leg; upserted as it changes so processing can resume after restart. |
+| `banknifty_divergence_snapshot` | Append-only broadcast history, with tick time, capture time, spot, leg prices/strikes, day-reference expected/divergence values, and interval-cumulative totals. |
+
+On a same-day restart, the service restores the pinned option selection, fixed
+reference, and interval state from those tables. It then waits for a new
+complete live aggregate before broadcasting fresh values. Each five-second
+broadcast cycle with a complete live aggregate appends a row to
+`banknifty_divergence_snapshot`, even if the latest live values have not
+changed. This history is a record of broadcast cycles, not a raw tick archive.
+
+Clients connect to:
+
+```text
+ws://localhost:8282/ws/banknifty-divergence
+```
+
+The JSON payload contains `tickDate`, `tickTime`, `capturedAt`, `referenceTime`,
+`bankNifty`, and separate fixed-ITM CE/PE premium, strike, expected, divergence,
+and cumulative-divergence values. The websocket is independent of
+`ws://localhost:8282/ws/tick-snapshot`.
+
+Persisted broadcast snapshots can also be fetched over HTTP:
+
+```text
+GET http://localhost:8282/api/banknifty/snapshots
+GET http://localhost:8282/api/banknifty/snapshots?days=5
+GET http://localhost:8282/api/banknifty/snapshots?start=2026-12-24T09:15:00&end=2026-12-24T15:30:00
+```
+
+The endpoint returns today's snapshots by default, accepts a calendar-day
+window with `days`, or an inclusive ISO date-time range with both `start` and
+`end`. Range bounds take precedence over `days`; supplying only one bound or a
+start later than end returns HTTP 400. Results are ordered by tick date/time
+and include the capture time and all values stored for each broadcast cycle.
+
 ---
 
 ## Table of contents
 
 - [Architecture overview](#architecture-overview)
+- [Separate Bank Nifty fixed-ITM divergence](#separate-bank-nifty-fixed-itm-divergence)
 - [How ATM is retrieved (end-to-end)](#how-atm-is-retrieved-end-to-end)
 - [Project structure](#project-structure)
 - [Configuration](#configuration)
@@ -382,4 +530,3 @@ These will be addressed in subsequent steps.
 
 ws://localhost:8282/ws/tick-snapshot
 curl -X POST http://localhost:8282/api/premium-reference/rolling/refresh
-
