@@ -439,7 +439,7 @@ public class TradingApplication implements ApplicationRunner {
     }
 
     /** Stops the NIFTY streaming pipeline every trading weekday at 3:30 PM IST (market close). */
-    @Scheduled(cron = "0 30 15 * * MON-FRI", zone = "Asia/Kolkata")
+    @Scheduled(cron = "0 40 15 * * MON-FRI", zone = "Asia/Kolkata")
     public void stopPipeline() {
         try {
             pipelineActive.set(false);
