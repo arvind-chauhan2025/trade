@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.service.NtfyNotificationService.NotificationDeliveryException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -22,5 +23,13 @@ public class GlobalExceptionHandler {
                         "message", ex.getMessage() == null ? "Unknown error" : ex.getMessage()
                 ));
     }
-}
 
+    @ExceptionHandler(NotificationDeliveryException.class)
+    public ResponseEntity<Map<String, Object>> handleNotificationDelivery(NotificationDeliveryException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                .body(Map.of(
+                        "error", "NotificationDeliveryError",
+                        "message", ex.getMessage() == null ? "Notification delivery failed" : ex.getMessage()
+                ));
+    }
+}
