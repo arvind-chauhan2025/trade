@@ -320,6 +320,18 @@ IST, Monday–Friday).
 
 ## Testing
 
+### Send an iPhone notification
+Install/subscribe to the `arvborn198612345` topic in ntfy on the iPhone, then
+POST a message to the backend:
+
+```powershell
+curl.exe -X POST http://localhost:8282/api/notifications/iphone `
+  -H "Content-Type: application/json" `
+  -d '{"message":"NIFTY notification test"}'
+```
+
+The topic defaults to `arvborn198612345` and can be changed with `NTFY_TOPIC`.
+
 ### 1. Full pipeline (console logs)
 Run `./gradlew.bat bootRun` and watch the console as described above. Any
 failure at any stage (auth, scrip master download, spot price, ATM
@@ -382,4 +394,3 @@ These will be addressed in subsequent steps.
 
 ws://localhost:8282/ws/tick-snapshot
 curl -X POST http://localhost:8282/api/premium-reference/rolling/refresh
-
